@@ -138,10 +138,12 @@ bool clip_get_selection(clipboard *clip)
         return false;
     }
 
-    while (!ofr->num_types)
+    /* Return promptly for empty offers instead of blocking indefinitely */
+    if (!ofr->num_types)
     {
-        wl_display_dispatch(clip->display);
+        return false;
     }
+
     clip->selection_offer->expired = false;
 
     for (int i = 0; i < ofr->num_types; i++)
@@ -326,6 +328,7 @@ void offer_clear(offer_buffer *ofr)
     }
     ofr->num_types = 0;
     ofr->password = false;
+    ofr->expired = false;
     if (ofr->offer)
     {
         zwlr_data_control_offer_v1_destroy(ofr->offer);

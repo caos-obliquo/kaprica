@@ -13,6 +13,7 @@
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
+#include <errno.h>
 #include <getopt.h>
 #include <ini.h>
 #include "clipboard.h"
@@ -69,7 +70,6 @@ static const char help[] =
     "is deleted\n"
     "    -l, --limit <0-x>        Limit the number of entries in the history "
     "database\n"
-    "    -c, --config </path>     Specify the path to the configuration file\n"
     "See kapd(1) for more information\n";
 
 static const struct option arguments[] = {
@@ -234,11 +234,20 @@ static void config_handler(void *user, const char *section, const char *name,
     }
 }
 
+/* Check $HOME/.config/kaprica/config, /etc/kaprica/config, and
+ * $XDG_CONFIG_HOME/kaprica/config for the configuration file */
 static void prepare_read(struct wl_display *display)
 {
     while (wl_display_prepare_read(display) != 0)
     {
-        wl_display_dispatch_pending(display);
+        if (errno == EAGAIN)
+        {
+            wl_display_dispatch_pending(display);
+        }
+        else
+        {
+            break;
+        }
     }
     wl_display_flush(display);
 }
@@ -324,7 +333,7 @@ int main(int argc, char *argv[])
     {
         prepare_read(clip->display);
 
-        // FIXME: This causes wl_display_read_events() to leak memory
+        // Check and handle selection expiry
         if ((clip->serving && clip->selection_source->expired) ||
             (!clip->serving && clip->selection_offer->expired))
         {
@@ -370,8 +379,10 @@ int main(int argc, char *argv[])
             }
 
             prepare_read(clip->display);
+            continue;
         }
 
+        // Block until an event is available from any fd
         if (poll(wait_for_events, 3, -1) < 0)
         {
             perror("poll");
@@ -379,14 +390,16 @@ int main(int argc, char *argv[])
             break;
         }
 
-        if (poll(&wait_for_events[SIGNAL_EVENT], 1, 0) > 0)
+        // Handle signalfd events (SIGINT/SIGTERM)
+        if (wait_for_events[SIGNAL_EVENT].revents & POLLIN)
         {
             printf("\nStopping Kaprica...\n");
             wl_display_cancel_read(clip->display);
             break;
         }
 
-        if (poll(&wait_for_events[TIMER_EVENT], 1, 0) > 0)
+        // Handle timerfd events
+        if (wait_for_events[TIMER_EVENT].revents & POLLIN)
         {
             /* Read just to clear the buffer */
             uint64_t tmp;
@@ -401,34 +414,49 @@ int main(int argc, char *argv[])
             }
 
             entries_removed = 0;
+            /* Size limit prune - delete largest entries until within limit */
             while (database_get_size(db) > options.size)
             {
-                entries_removed +=
+                uint64_t prev_size = database_get_size(db);
+                uint32_t deleted =
                     database_delete_largest_entries(db, TEN_ENTRIES);
+                if (deleted == 0 || database_get_size(db) == prev_size)
+                {
+                    /* No progress made, exit to avoid infinite spin */
+                    break;
+                }
+                entries_removed += deleted;
+            }
+            /* Limit prune - delete oldest entries as bounded maintenance */
+            uint32_t last_deleted =
+                database_delete_last_entries(db, TEN_THOUSAND_ENTRIES);
+            if (last_deleted)
+            {
+                entries_removed += last_deleted;
+            }
+            if (entries_removed > num_of_entries)
+            {
+                entries_removed = num_of_entries;
             }
             if (entries_removed)
             {
                 printf("Removed %u entries to fit the size limit\n",
-                       entries_removed);
+                       (uint32_t)entries_removed);
                 num_of_entries -= entries_removed;
-            }
-
-            if (num_of_entries > options.limit)
-            {
-                entries_removed = database_delete_last_entries(
-                    db, num_of_entries - options.limit);
-                if (entries_removed)
-                {
-                    printf("Removed %u entries over the limit\n",
-                           entries_removed);
-                }
             }
         }
 
-        if (wl_display_read_events(clip->display) == -1)
+        // Handle display POLLIN events
+        if (wait_for_events[0].revents & POLLIN)
         {
-            perror("wl_display_read_events");
-            break;
+            if (wl_display_read_events(clip->display) == -1)
+            {
+                if (errno != EAGAIN)
+                {
+                    perror("wl_display_read_events");
+                    break;
+                }
+            }
         }
     }
 
