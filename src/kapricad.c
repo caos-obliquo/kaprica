@@ -410,7 +410,14 @@ int main(int argc, char *argv[])
             if (entries_removed)
             {
                 printf("Removed %u old entries\n", entries_removed);
-                num_of_entries -= entries_removed;
+                if (entries_removed < num_of_entries)
+                {
+                    num_of_entries -= entries_removed;
+                }
+                else
+                {
+                    num_of_entries = 0;
+                }
             }
 
             entries_removed = 0;
@@ -427,23 +434,28 @@ int main(int argc, char *argv[])
                 }
                 entries_removed += deleted;
             }
-            /* Limit prune - delete oldest entries as bounded maintenance */
-            uint32_t last_deleted =
-                database_delete_last_entries(db, TEN_THOUSAND_ENTRIES);
-            if (last_deleted)
-            {
-                entries_removed += last_deleted;
-            }
-            if (entries_removed > num_of_entries)
-            {
-                entries_removed = num_of_entries;
-            }
             if (entries_removed)
             {
                 printf("Removed %u entries to fit the size limit\n",
-                       (uint32_t)entries_removed);
-                num_of_entries -= entries_removed;
+                       entries_removed);
             }
+            /* Refresh the cached entry count after size pruning so a stale
+             * counter is never carried forward */
+            num_of_entries = database_get_total_entries(db);
+
+            /* Limit prune - delete oldest entries beyond the configured limit */
+            if (num_of_entries > options.limit)
+            {
+                uint32_t excess = num_of_entries - (uint32_t)options.limit;
+                entries_removed = database_delete_last_entries(db, excess);
+                if (entries_removed)
+                {
+                    printf("Removed %u entries to fit the limit\n",
+                           entries_removed);
+                }
+            }
+            /* Always refresh after limit pruning so the cached count is exact */
+            num_of_entries = database_get_total_entries(db);
         }
 
         // Handle display POLLIN events

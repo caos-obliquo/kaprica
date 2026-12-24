@@ -148,8 +148,9 @@ static void prepare_all_statements(sqlite3 *db)
         "    VALUES          (?1,    ?2,     ?3,   ?4);";
     prepare_statement(db, entry_content, &insert_entry_content);
 
-    const char get_size[] = "SELECT page_count * page_size"
+    const char get_size[] = "SELECT (page_count - freelist_count) * page_size"
                             "    FROM pragma_page_count,"
+                            "         pragma_freelist_count,"
                             "         pragma_page_size;";
     prepare_statement(db, get_size, &select_size);
 
@@ -206,7 +207,7 @@ static void prepare_all_statements(sqlite3 *db)
                                        "    WHERE history_id IN("
                                        "        SELECT history_id"
                                        "            FROM clipboard_history"
-                                       "            ORDER BY timestamp DESC"
+                                       "            ORDER BY timestamp ASC, history_id ASC"
                                        "            LIMIT ?1);";
     prepare_statement(db, remove_last_entries, &delete_last_entries);
 
@@ -326,10 +327,7 @@ uint32_t database_delete_largest_entries(sqlite3 *db, uint32_t num_of_entries)
     sqlite3_reset(delete_large_entries);
     sqlite3_clear_bindings(delete_large_entries);
 
-    /* Get number of changes before we vacuum */
     int ret = sqlite3_changes(db);
-
-    sqlite3_exec(db, "VACUUM;", NULL, NULL, NULL);
 
     return ret;
 }
@@ -432,7 +430,7 @@ int64_t database_find_entry_from_snippet(sqlite3 *db, char *snippet,
 uint64_t database_get_size(sqlite3 *db)
 {
     execute_statement(select_size);
-    uint64_t size = sqlite3_column_int(select_size, 0);
+    uint64_t size = (uint64_t)sqlite3_column_int64(select_size, 0);
     sqlite3_reset(select_size);
 
     return size;
@@ -685,8 +683,6 @@ void database_delete_all_entries(sqlite3 *db)
 
 void database_maintenance(sqlite3 *db)
 {
-    sqlite3_exec(db, "VACUUM;", NULL, NULL, NULL);
-
     execute_statement(pragma_optimize);
     sqlite3_reset(pragma_optimize);
 }
